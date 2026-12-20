@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: simulate an output failure on macOS.
 
 //! What a check takes from the cache it takes ON TRUST,
 //! and it says so. An unchanged declaration group installed from the cache's
@@ -379,12 +380,23 @@ fn nf_and_type_say_what_their_answer_rests_on() {
         ])
     );
     // a reader that takes none of the answer still gets the note
-    let full = std::fs::File::options().write(true).open("/dev/full");
+    #[cfg(target_os = "macos")]
+    let sink = {
+        // A pipe with no reader fails every write on Darwin.
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        writer
+    };
+    #[cfg(not(target_os = "macos"))]
+    let sink = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("/dev/full");
     let out = Command::new(common::antt_program())
         .args(["nf", "src/Top.antt", "p"])
         .current_dir(&t.dir)
         .env("ANTT_CACHE_DIR", &t.cache)
-        .stdout(full.expect("/dev/full"))
+        .stdout(sink)
         .output()
         .expect("antt runs");
     let said = String::from_utf8_lossy(&out.stderr);

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: exercise bounded heap resets on macOS.
 
 //! The proof leaves out raw.rs, and that equal trees are one word. Both are tested here against plain data.
 
@@ -219,6 +220,10 @@ fn fill(h: &mut Heap) -> usize {
 
 #[test]
 #[cfg_attr(miri, ignore = "it starts a process")]
+#[cfg_attr(
+    all(target_os = "macos", not(miri)),
+    ignore = "requires Linux /proc limits and ulimit -v and -d"
+)]
 fn heaps_take_what_they_need_and_give_it_back() {
     if is_limited("life::tests::heaps_take_what_they_need_and_give_it_back") {
         // SAFETY: no tree outlives `fill`.
@@ -230,5 +235,31 @@ fn heaps_take_what_they_need_and_give_it_back() {
             reset(h, memo, usize::MAX);
         }
         assert!(fill(&mut lasting) > 1 << 29);
+    }
+}
+
+/// macOS lacks the Linux process limits above. Cross the 16 MiB discard
+/// threshold twice, keeping the allocation bounded by the arena itself.
+#[test]
+#[cfg(all(target_os = "macos", not(miri)))]
+fn a_darwin_heap_can_be_filled_reset_and_reused() {
+    const LIMIT: usize = 20 << 20;
+    // SAFETY: all nodes are local to one iteration and read before the next reset.
+    let (mut h, mut memo) = unsafe { new(false, 0, LIMIT) };
+    for bytes in [LIMIT, 1 << 14, LIMIT] {
+        reset(&mut h, &mut memo, bytes);
+        assert_eq!(used(&h), 0);
+        let mut t = none();
+        let mut count = 0;
+        let fill = std::panic::AssertUnwindSafe(|| {
+            loop {
+                t = mk(&mut h, 24, count % 2, &[t; 16]);
+                count += 1;
+            }
+        });
+        let result = std::panic::catch_unwind::<_, ()>(fill);
+        assert!(result.is_err_and(|e| e.is::<Full>()));
+        assert!(used(&h) <= bytes && used(&h) > bytes - 256);
+        assert!(same((0..count).fold(t, |t, _| kid(t, 15)), none()));
     }
 }

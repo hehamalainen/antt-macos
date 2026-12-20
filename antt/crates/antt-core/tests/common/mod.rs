@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: keep the test deadline without GNU timeout on macOS.
 
 //! What both test programs use.
 
@@ -37,8 +38,21 @@ impl Drop for Scratch {
 
 /// The exit status, and what was printed: standard output, then standard error.
 pub fn core(args: &[&str]) -> (i32, String) {
-    let run = std::process::Command::new("timeout")
-        .args(["300", env!("CARGO_BIN_EXE_antt-core")])
+    #[cfg(target_os = "macos")]
+    let mut timer = {
+        // Use the system Perl to set a timer carried through exec. Keep argv separate.
+        let mut command = std::process::Command::new("/usr/bin/perl");
+        command.args(["-e", "alarm 300; exec { $ARGV[0] } @ARGV or die $!", "--"]);
+        command
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut timer = {
+        let mut command = std::process::Command::new("timeout");
+        command.arg("300");
+        command
+    };
+    let run = timer
+        .arg(env!("CARGO_BIN_EXE_antt-core"))
         .args(args)
         .output()
         .expect("it runs");

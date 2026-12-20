@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: native macOS memory measurements.
 
 //! The process-level system calls that std does not offer safely: an exit status in place of an abort where memory runs out
 //! ([`exit_where_memory_ran_out`]), no huge pages ([`no_huge_pages`]), an exit that runs nothing more ([`exit_now`]), and two
@@ -101,4 +102,46 @@ pub fn pid_alive(pid: u32) -> bool {
     // SAFETY: kill with signal 0 performs only the existence and permission check.
     let r = unsafe { libc::kill(pid, 0) };
     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Current resident bytes for the calling process, sampled without starting another process.
+#[cfg(target_os = "macos")]
+pub fn resident_bytes() -> Option<u64> {
+    let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+    let size = libc::c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
+    // SAFETY: PROC_PIDTASKINFO writes at most size bytes to a properly aligned
+    // proc_taskinfo. The pid is our own. No pointer is retained by the call.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDTASKINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the complete struct was written. It has only integer fields.
+    Some(unsafe { info.assume_init() }.pti_resident_size)
+}
+
+/// Physical RAM in bytes, used for the same 90% default as on Linux without cgroups.
+#[cfg(target_os = "macos")]
+pub fn physical_bytes() -> Option<u64> {
+    let mut bytes = 0u64;
+    let mut size = size_of::<u64>();
+    // SAFETY: hw.memsize returns a uint64_t. The output buffer and length are
+    // live and writable, the name is NUL-terminated, and no new value is supplied.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            std::ptr::from_mut(&mut bytes).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && size == size_of::<u64>() && bytes != 0).then_some(bytes)
 }

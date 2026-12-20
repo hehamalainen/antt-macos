@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: Mach-O build IDs and tests for Apple Silicon.
 
 //! A module's CHECKED ARTIFACT: its admitted kernel items in their binary form plus the
 //! elaborator's interface for its names, written after the module is elaborated and read by an
@@ -448,6 +449,66 @@ fn build_stamp() -> &'static (String, Option<String>) {
     })
 }
 
+/// A thin Apple Silicon executable has a linker UUID in its Mach-O load commands.
+/// The executable path and its parents must stay trusted and immutable while running.
+/// Use --no-cache if the file may be replaced under a running process.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn linker_build_id() -> Result<String, String> {
+    let path =
+        std::env::current_exe().map_err(|e| format!("cannot locate the executable ({e})"))?;
+    let mut exe = std::fs::File::open(path)
+        .map_err(|e| format!("cannot open the executable to read its Mach-O UUID ({e})"))?;
+    macho_build_id(&mut exe)
+        .ok_or_else(|| "expected a thin arm64 Mach-O executable with one nonzero LC_UUID".into())
+}
+
+/// Read only the header and a bounded load-command table. Unknown or inconsistent
+/// layouts leave the process without a reusable build ID, just like missing ELF notes.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn macho_build_id(file: &mut impl std::io::Read) -> Option<String> {
+    // <mach-o/loader.h> and <mach/machine.h>
+    const MH_MAGIC_64: u32 = 0xfeed_facf;
+    const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+    const MH_EXECUTE: u32 = 2;
+    const LC_UUID: u32 = 0x1b;
+    let word = |b: &[u8], at: usize| Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?));
+    let mut header = [0; 32];
+    file.read_exact(&mut header).ok()?;
+    if word(&header, 0)? != MH_MAGIC_64
+        || word(&header, 4)? != CPU_TYPE_ARM64
+        || word(&header, 12)? != MH_EXECUTE
+    {
+        return None;
+    }
+    let count = word(&header, 16)? as usize;
+    let bytes = word(&header, 20)? as usize;
+    if bytes > 1 << 20 || count > bytes / 8 {
+        return None;
+    }
+    let mut table = vec![0; bytes];
+    file.read_exact(&mut table).ok()?;
+    let mut commands = table.as_slice();
+    let mut id = None;
+    for _ in 0..count {
+        let kind = word(commands, 0)?;
+        let size = word(commands, 4)? as usize;
+        if size < 8 || !size.is_multiple_of(8) {
+            return None;
+        }
+        let (cmd, rest) = commands.split_at_checked(size)?;
+        if kind == LC_UUID {
+            let uuid = u128::from_be_bytes(cmd[8..].try_into().ok()?);
+            if id.is_some() || uuid == 0 {
+                return None;
+            }
+            id = Some(format!("{uuid:032x}"));
+        }
+        commands = rest;
+    }
+    if commands.is_empty() { id } else { None }
+}
+
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 /// The running executable's build id, in hex: the linker's own hash of the file it wrote, kept in
 /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
 /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
@@ -461,6 +522,7 @@ fn linker_build_id() -> Result<String, String> {
     })
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 /// The GNU build id of a 64-bit little-endian ELF file, in hex; `None` for any other file, for one
 /// linked without a build id, and for one whose headers do not hold together. It is the note
 /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
@@ -517,6 +579,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
     None
 }
 
+#[cfg(any(test, not(all(target_os = "macos", target_arch = "aarch64"))))]
 /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
 /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
 fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
@@ -6488,10 +6551,65 @@ mod header_tests {
         assert_eq!(read(b"#!/bin/sh\n".to_vec()), None);
     }
 
+    #[test]
+    fn macho_build_id_needs_one_complete_uuid_in_a_thin_arm64_executable() {
+        let mut file = Vec::new();
+        for word in [
+            0xfeed_facfu32,
+            0x0100_000c,
+            0,
+            2,
+            2,
+            32,
+            0,
+            0, // mach_header_64
+            0x2a,
+            8, // a different command
+            0x1b,
+            24, // LC_UUID
+        ] {
+            file.extend_from_slice(&word.to_le_bytes());
+        }
+        file.extend(0u8..16);
+        let read = |b: &[u8]| macho_build_id(&mut &b[..]);
+        assert_eq!(
+            read(&file).as_deref(),
+            Some("000102030405060708090a0b0c0d0e0f")
+        );
+        for len in 0..file.len() {
+            assert_eq!(read(&file[..len]), None, "truncated at {len}");
+        }
+        for (at, value) in [
+            (0, 0xbeba_fecau32), // universal binary
+            (4, 0x0100_0007),    // x86_64
+            (12, 6),             // dylib
+            (16, 1),
+            (16, 3),
+            (20, 40),
+            (20, u32::MAX),
+            (36, 0),
+            (36, 9),
+            (40, 0),
+            (44, 16),
+            (44, 32),
+        ] {
+            let mut bad = file.clone();
+            bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+            assert_eq!(read(&bad), None, "word at {at} = {value}");
+        }
+        let mut duplicate = file.clone();
+        duplicate.extend_from_slice(&file[40..]);
+        duplicate[16] = 3;
+        duplicate[20] = 56;
+        assert_eq!(read(&duplicate), None);
+        file[48..].fill(0);
+        assert_eq!(read(&file), None);
+    }
+
     /// The build's stamp joins a hash of the sources with the executable's build id, and
     /// the hash covers this crate and the workspace crates it depends on, as `build.rs` reads
     /// them off the manifests: a new one changes this list, to be renewed knowingly.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))]
     #[test]
     fn the_build_stamp_names_sources_and_executable() {
         let (stamp, unidentified) = build_stamp();

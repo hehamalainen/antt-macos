@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: enable the proved kernel on Apple Silicon.
 
 //! A checker with no elaborator (docs/core-checker.md). The proved kernel, the new one or each in turn checks, from nothing, the items of core texts (`.core.antt`) and of the whole checked files in folders
 //! and `ar` archives (`.a`). An input must follow those that it uses.
@@ -240,8 +241,13 @@ fn begin(asked: &Asked, stack: StackBudget, kernel: &str, more: More) -> Result<
         let set = NativeRegistry::new(antt_native::ALL).select(natives);
         g = g.with_natives(set.map_err(|e| (2, in_words(&e).to_string()))?);
     }
-    if kernel == "proved" && !cfg!(target_os = "linux") {
-        let why = "the proved kernel runs on Linux alone; use --kernel new";
+    if kernel == "proved"
+        && !cfg!(any(
+            target_os = "linux",
+            all(target_os = "macos", target_arch = "aarch64")
+        ))
+    {
+        let why = "the proved kernel requires Linux or Apple Silicon macOS. Try --kernel new";
         return Err((2, why.into()));
     }
     // (the kernels bind operations by their numbers)

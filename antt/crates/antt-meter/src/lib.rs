@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: measure process memory on macOS.
 
 //! One limit on what the PROCESS holds. antt's own limits count what a task
 //! counts for itself: steps, the bytes of its values. What the elaborator's tables, the scope checker,
@@ -14,10 +15,11 @@
 //! A program that links antt and runs its work by `antt_terms::with_large_stack` calls [`run`] in its
 //! place.
 //!
-//! Linux alone ([`resident`]): elsewhere nothing is watched.
+//! Linux and macOS ([`resident`]). Other systems may lack a usable reading.
 #![forbid(unsafe_code)]
 
 use std::fs::File;
+#[cfg(not(target_os = "macos"))]
 use std::io::Read;
 use std::path::Path;
 #[cfg(test)]
@@ -60,6 +62,12 @@ impl Hold {
 
 /// The bytes of memory that this process holds resident, if the system says.
 /// It allocates nothing and takes no lock, so a host's `fork` on another thread cannot catch it holding one.
+#[cfg(target_os = "macos")]
+pub fn resident() -> Option<u64> {
+    antt_process_sys::resident_bytes()
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn resident() -> Option<u64> {
     let mut text = [0u8; 4096];
     let n = (std::fs::File::open("/proc/self/status")
@@ -72,6 +80,12 @@ pub fn resident() -> Option<u64> {
 /// How many bytes this process may still take: up to `limit`, and so that a tenth of all that it can have stays free. Under a limit on its address space (`ulimit -v`), a quarter of what
 /// one more thread's stack of 1 GiB would leave of that: a refusal there can fall on any thread, so most of that room is kept back.
 pub fn left(limit: u64) -> Option<u64> {
+    if cfg!(target_os = "macos") {
+        // No Linux cgroup or /proc readings. Bound the estimate by the machine
+        // budget and the explicit process limit. This is not a free RAM reading.
+        let budget = default_limit().unwrap_or(u64::MAX).min(limit);
+        return Some(budget.saturating_sub(resident()?));
+    }
     let spared = default_limit().map_or(0, |most| most / 9);
     let free = free()?.saturating_sub(spared);
     let addresses = address_space_left().map_or(u64::MAX, |left| left.saturating_sub(1 << 30) / 4);
@@ -106,6 +120,12 @@ fn kib_after(text: &[u8], key: &[u8]) -> Option<u64> {
 /// Nine tenths of what this process can have: of the machine's memory or, if that is less, of the
 /// least limit on a control group that it stands in (cgroup v2 or v1), which is how a container is
 /// held. `None` where the system does not say how much memory the machine has.
+#[cfg(target_os = "macos")]
+pub fn default_limit() -> Option<u64> {
+    Some(antt_process_sys::physical_bytes()? / 10 * 9)
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn default_limit() -> Option<u64> {
     let groups = groups();
     let limits = groups.iter().filter_map(Group::limit);
@@ -306,7 +326,7 @@ mod tests {
 
     /// A test holds this lock while it relies on [`resident`] or changes it by tens of MB. All the tests here run in one process
     /// and [`resident`] counts them all, so memory that one takes or frees between another's two readings spoils its sums.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn alone_with_what_is_resident() -> std::sync::MutexGuard<'static, ()> {
         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
         ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
@@ -373,22 +393,35 @@ mod tests {
 
     /// What the system says moves with what the process touches.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn what_is_touched_is_seen() {
+        // Darwin may keep the other test's 64 MiB block resident and reuse it.
+        // Measure the change in a fresh process with the same assertions.
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("ANTT_TEST_FRESH_RSS").is_none() {
+            let child = std::process::Command::new(std::env::current_exe().expect("test program"))
+                .args(["--exact", "tests::what_is_touched_is_seen"])
+                .env("ANTT_TEST_FRESH_RSS", "1")
+                .output()
+                .expect("fresh resident memory measurement");
+            let log = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
         let _alone = alone_with_what_is_resident();
-        let before = resident().expect("Linux says");
+        let before = resident().expect("the operating system reports resident bytes");
         let held = vec![1u8; 64 << 20];
-        let after = resident().expect("Linux says");
+        let after = resident().expect("the operating system reports resident bytes");
         assert!(after >= before + (48 << 20), "{before} {after}");
         drop(held);
         assert!(default_limit().is_some_and(|l| l > after));
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn what_is_left_goes_by_the_limit_and_by_the_machine() {
         let _alone = alone_with_what_is_resident();
-        let near = resident().expect("Linux says") + (64 << 20);
+        let near = resident().expect("the operating system reports resident bytes") + (64 << 20);
         assert!(left(near).is_some_and(|left| left <= 128 << 20));
         assert!(left(u64::MAX) < default_limit() && left(0) == Some(0));
     }
@@ -421,7 +454,7 @@ mod tests {
     /// until the thread in [`run`] that watches the limit (the waiter) reaches [`Hold::during`], or `over` has been called, and
     /// then for one fixed sleep. A busy machine cannot fail a sound hold, unless the waiter gets no processor for all of the `TURNS` sleeps.
     #[test]
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn what_is_held_is_finished_before_the_process_is_given_up() {
         use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
         const NOT_BEGUN: u8 = 0;
@@ -435,7 +468,7 @@ mod tests {
         let (sees, writes) = (state.clone(), state);
         let (finds, asks) = (over_found.clone(), over_found.clone());
         let over = move |_| finds.store(sees.load(SeqCst), SeqCst);
-        let limit = resident().expect("Linux says") + (32 << 20);
+        let limit = resident().expect("the operating system reports resident bytes") + (32 << 20);
         let done = run(Builder::new(), limit, over, move |hold: Hold| {
             hold.during(|| {
                 writes.store(WRITING, SeqCst);

@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: check output errors without /dev/full on macOS.
 
 //! What `--show` prints, whole.
 
@@ -199,9 +200,18 @@ fn a_constructor_whose_name_another_shares_is_shown_with_its_sort() {
 #[test]
 fn a_print_that_cannot_be_written_is_no_yes() {
     let dir = Scratch::new("full");
+    #[cfg(target_os = "macos")]
+    let sink = {
+        // Darwin has no /dev/full. A pipe with no reader fails every write.
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        writer
+    };
+    #[cfg(not(target_os = "macos"))]
+    let sink = std::fs::File::create("/dev/full").expect("it opens");
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_antt-core"))
         .args(["--allow-axioms", "far", &dir.put("t.core.antt", TEXT)])
-        .stdout(std::fs::File::create("/dev/full").expect("it opens"))
+        .stdout(sink)
         .status();
     assert_eq!(run.expect("it runs").code(), Some(2));
 }

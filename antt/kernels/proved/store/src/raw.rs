@@ -1,5 +1,6 @@
 // Copyright 2026 Anthropic PBC
 // SPDX-License-Identifier: Apache-2.0
+// Modified for the Aether experiment, 2026: Darwin memory mapping and page advice.
 
 //! TRUSTED: nodes in memory. The proof's class `Raw` states what it assumes of this file:
 //! a node reads back as it was made, and a link or a cell holds only what was put there.
@@ -65,9 +66,14 @@ unsafe extern "C" {
 
 /// Fresh memory at that address, or anywhere if it is 0. It replaces no mapping.
 fn map(at: usize, len: usize) -> Option<usize> {
-    // read and write; private, anonymous, not reserved
+    // Darwin defines MAP_PRIVATE | MAP_ANON in <sys/mman.h>. Linux also uses
+    // MAP_NORESERVE. Keep the kernel store free of additional dependencies.
+    #[cfg(target_os = "macos")]
+    const MAP_FLAGS: i32 = 0x0002 | 0x1000;
+    #[cfg(not(target_os = "macos"))]
+    const MAP_FLAGS: i32 = 0x4022;
     // SAFETY: the address is a hint, so nothing that is mapped moves.
-    let base = unsafe { mmap(at, len, 3, 0x4022, -1, 0) };
+    let base = unsafe { mmap(at, len, 3, MAP_FLAGS, -1, 0) };
     if base != usize::MAX && (at != 0 && base != at || (base + len) >> 48 != 0) {
         // SAFETY: it was made just now.
         unsafe { munmap(base, len) };
@@ -78,6 +84,10 @@ fn map(at: usize, len: usize) -> Option<usize> {
 
 /// Asks for large pages past the first 8 MiB.
 fn large_pages(a: &Arena) {
+    // Advice 14 requests transparent huge pages on Linux. Darwin has no such hint.
+    if cfg!(target_os = "macos") {
+        return;
+    }
     // SAFETY: the range is within the mapping, or empty, and this advice changes no byte.
     unsafe { madvise(a.base + (1 << 23), a.size.saturating_sub(1 << 23), 14) };
 }

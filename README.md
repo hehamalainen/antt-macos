@@ -1,6 +1,8 @@
 # AnTT on Apple Silicon
 
-This community fork of [Anthropic’s Rattle](https://github.com/anthropics/rattle) lets you run **both AnTT proof checkers** and reuse the proof cache on an ARM64 Mac. The work began with Aether’s garbage collection proofs. This release also adds native process memory monitoring. Rattle’s compiler still targets x86-64 Linux.
+This community fork of [Anthropic’s Rattle](https://github.com/anthropics/rattle) lets you run **both AnTT proof checkers** and reuse the proof cache on an ARM64 Mac. This release also adds native process memory monitoring. Rattle’s compiler still targets x86-64 Linux.
+
+We built this fork for [Project Aether](https://github.com/hehamalainen/project-aether), a version control prototype for coding agents. We wanted to check what happens when an agent returns with delayed edits after Aether has compacted its history. The first AnTT checker already ran on our Mac. We adapted the second checker and the proof cache for Apple Silicon.
 
 **[Build and test on your Mac](antt/APPLE-SILICON.md)** · [Check the source changes](https://github.com/hehamalainen/antt-macos/commit/70beeea39a218320be4ceaed9bd1a4d6e295caa5) · [Aether’s later Verus experiment](https://github.com/hehamalainen/aether-blind-challenge)
 

@@ -1,3 +1,13 @@
+# AnTT on Apple Silicon
+
+This community fork of [Anthropic’s Rattle](https://github.com/anthropics/rattle) lets you run **both AnTT proof checkers** and reuse the proof cache on an ARM64 Mac. The work began with Aether’s garbage collection proofs. This release also adds native process memory monitoring. Rattle’s compiler still targets x86-64 Linux.
+
+**[Build and test on your Mac](antt/APPLE-SILICON.md)** · [Check the source changes](https://github.com/hehamalainen/antt-macos/commit/70beeea39a218320be4ceaed9bd1a4d6e295caa5) · [Aether’s later Verus experiment](https://github.com/hehamalainen/aether-blind-challenge)
+
+The Mac changes are experimental and carry the same [Apache 2.0 license](LICENSE). Anthropic’s original README follows.
+
+---
+
 # Rattle
 
 Research preview. Not maintained and not accepting contributions.

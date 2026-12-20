@@ -1,5 +1,7 @@
 # antt-proved
 
+> **Fork update.** This edition adds a macOS platform note. The proof described below excludes the Mac adaptation.
+
 `kernels/proved` and the three crates below it are the second kernel behind the wire (`wire.md`). `antt-core` runs it, and a build by `tools/cfg/recheck.toml` asks it after each yes of `antt-judge`.
 Charon and Aeneas translate its rules to Lean, where that translation is proved sound. The proof is not published, and is kept outside this tree. Paths of Lean files below are from the proof's folder `Antt`.
 
@@ -52,4 +54,4 @@ Each thread loads and checks a part over its own copy of the table, and makes la
 - It recurses on the native stack. Conversion goes down a long chain of last fields (a numeral, a list) in a loop, so such a chain as a rule ends at the limit of steps or of memory. Other depth meets the limit of the stack: 1 GiB holds some 0.8 million calls that each force the next, 1.5 million nested neutrals, or 1.8 million constructors nested in an earlier field.
 - Its reads are wider: an item that only mentions a type with literals counts among those that took an answer from native code, so that count may differ with `-j`.
 - It keeps every body, packed or as a tree. A task that meets a packed body starts again with it, under new limits, and the eighth time gets all on which it rests.
-- Each heap, one for the session and three for each thread, reserves up to 128 GiB of address space. Under `ulimit -v` or `-d` a heap begins small and grows in place, and no room is the limit of memory; an allocation outside the heaps that fails still ends the process with no verdict. It runs on Linux alone.
+- Each heap, one for the session and three for each thread, reserves up to 128 GiB of address space. Under `ulimit -v` or `-d` a heap begins small and grows in place, and no room is the limit of memory; an allocation outside the heaps that fails still ends the process with no verdict. The [Apple Silicon adaptation](../../APPLE-SILICON.md) uses Darwin mappings and lacks the Linux process-limit accounting described here.

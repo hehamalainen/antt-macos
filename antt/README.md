@@ -1,5 +1,7 @@
 # AnTT
 
+> **Apple Silicon fork.** This fork adds support for the second checker and proof cache on arm64 macOS. [Build and test the Mac version](APPLE-SILICON.md). The upstream guide follows.
+
 Research preview. Not maintained and not accepting contributions.
 
 Copyright 2026 Anthropic PBC
